@@ -1,0 +1,6 @@
+{
+  "name": "PilotX",
+  "description": "Autonomous monochrome AI agent workspace with bilingual Arabic & English support, virtual VS Code self-healing sandbox, media editor, web search grounding, and mobile remote control.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
