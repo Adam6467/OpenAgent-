@@ -22,14 +22,12 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm install
-
-      - name: Build web app
-        run: npm run build
+        run: npm install --legacy-peer-deps
 
       - name: Build Windows EXE
         run: npm run dist:win
         env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload EXE artifact
