@@ -25,6 +25,7 @@ const provider = new GoogleAuthProvider();
 for (const scope of WORKSPACE_SCOPES) {
   provider.addScope(scope);
 }
+provider.setCustomParameters({ prompt: 'select_account' });
 
 let isSigningIn = false;
 // Strictly in-memory token cache (never stored in localStorage/sessionStorage)

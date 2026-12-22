@@ -1,6 +1,9 @@
 import express from 'express';
 import dotenv from 'dotenv';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'path';
+import { exec } from 'node:child_process';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 
@@ -1176,6 +1179,279 @@ Return ONLY valid JSON with keys:
       const status = (err as { statusCode?: number })?.statusCode || 500;
       const message = err instanceof Error ? err.message : 'Pro video generation failed';
       res.status(status).json({ error: message });
+    }
+  });
+
+  // ---- Built-in Local Desktop Workspace & UTF-8 Terminal (Electron / Loopback only) ----
+  const WORKSPACE_ROOT = path.resolve(
+    process.env.OPENAGENT_WORKSPACE || path.join(process.cwd(), 'openagent-workspace')
+  );
+
+  const isLocalDesktopRequest = (req: express.Request): boolean => {
+    if (process.env.OPENAGENT_ELECTRON === '1') return true;
+    if (req.headers['x-forwarded-for']) return false;
+    const addr = req.socket.remoteAddress || '';
+    return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  };
+
+  const resolveSafeWorkspacePath = (rawRel: string): string | null => {
+    const cleaned = String(rawRel || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    if (!cleaned || cleaned.includes('\0')) return null;
+    const resolved = path.resolve(WORKSPACE_ROOT, cleaned);
+    const rootWithSep = WORKSPACE_ROOT.endsWith(path.sep)
+      ? WORKSPACE_ROOT
+      : `${WORKSPACE_ROOT}${path.sep}`;
+    if (resolved !== WORKSPACE_ROOT && !resolved.startsWith(rootWithSep)) {
+      return null;
+    }
+    return resolved;
+  };
+
+  const listWorkspaceFiles = (dir: string, base: string, acc: string[], limit = 300) => {
+    if (!fs.existsSync(dir) || acc.length >= limit) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (acc.length >= limit) break;
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist' || entry.name === 'release') {
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(base, full).replace(/\\/g, '/');
+      if (entry.isDirectory()) {
+        listWorkspaceFiles(full, base, acc, limit);
+      } else if (entry.isFile()) {
+        acc.push(rel);
+      }
+    }
+  };
+
+  app.get('/api/workspace/status', (req, res) => {
+    const available = isLocalDesktopRequest(req);
+    res.json({
+      available,
+      platform: process.platform,
+      workspace: available ? WORKSPACE_ROOT : null,
+      electron: process.env.OPENAGENT_ELECTRON === '1',
+    });
+  });
+
+  app.get('/api/workspace/files', (req, res) => {
+    if (!isLocalDesktopRequest(req)) {
+      res.status(403).json({ error: 'Local workspace is only enabled in the desktop app or localhost.' });
+      return;
+    }
+    try {
+      fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
+      const files: string[] = [];
+      listWorkspaceFiles(WORKSPACE_ROOT, WORKSPACE_ROOT, files);
+      res.json({ root: WORKSPACE_ROOT, files: files.sort() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list workspace files' });
+    }
+  });
+
+  app.get('/api/workspace/file', (req, res) => {
+    if (!isLocalDesktopRequest(req)) {
+      res.status(403).json({ error: 'Local workspace is only enabled in the desktop app or localhost.' });
+      return;
+    }
+    const target = resolveSafeWorkspacePath(String(req.query.path || ''));
+    if (!target) {
+      res.status(400).json({ error: 'Invalid file path' });
+      return;
+    }
+    try {
+      if (!fs.existsSync(target)) {
+        res.status(404).json({ error: 'File not found' });
+        return;
+      }
+      const content = fs.readFileSync(target, 'utf8');
+      res.json({ path: path.relative(WORKSPACE_ROOT, target).replace(/\\/g, '/'), content });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to read file' });
+    }
+  });
+
+  app.post('/api/workspace/file', (req, res) => {
+    if (!isLocalDesktopRequest(req)) {
+      res.status(403).json({ error: 'Local workspace is only enabled in the desktop app or localhost.' });
+      return;
+    }
+    const target = resolveSafeWorkspacePath(String(req.body?.path || ''));
+    if (!target) {
+      res.status(400).json({ error: 'Invalid file path' });
+      return;
+    }
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, String(req.body?.content ?? ''), 'utf8');
+      res.json({ ok: true, path: path.relative(WORKSPACE_ROOT, target).replace(/\\/g, '/') });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save file' });
+    }
+  });
+
+  app.delete('/api/workspace/file', (req, res) => {
+    if (!isLocalDesktopRequest(req)) {
+      res.status(403).json({ error: 'Local workspace is only enabled in the desktop app or localhost.' });
+      return;
+    }
+    const target = resolveSafeWorkspacePath(String(req.query.path || req.body?.path || ''));
+    if (!target) {
+      res.status(400).json({ error: 'Invalid file path' });
+      return;
+    }
+    try {
+      if (fs.existsSync(target)) {
+        fs.unlinkSync(target);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete file' });
+    }
+  });
+
+  app.post('/api/workspace/terminal', (req, res) => {
+    if (!isLocalDesktopRequest(req)) {
+      res.status(403).json({ error: 'Local terminal is only enabled in the desktop app or localhost.' });
+      return;
+    }
+    const rawCmd = String(req.body?.command || '').trim();
+    if (!rawCmd) {
+      res.status(400).json({ error: 'Command is required' });
+      return;
+    }
+    try {
+      fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
+    } catch {
+      // ignore mkdir errors
+    }
+    const isWin = process.platform === 'win32';
+    const utf8Env = {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUTF8: '1',
+      LANG: isWin ? 'en_US.UTF-8' : 'C.UTF-8',
+      LC_ALL: isWin ? 'en_US.UTF-8' : 'C.UTF-8',
+    };
+    const wrappedCmd = isWin ? `chcp 65001 >nul & ${rawCmd}` : rawCmd;
+    exec(
+      wrappedCmd,
+      {
+        cwd: WORKSPACE_ROOT,
+        env: utf8Env,
+        timeout: 180000,
+        maxBuffer: 1024 * 1024 * 10,
+      },
+      (err, stdout, stderr) => {
+        res.json({
+          ok: !err,
+          exitCode: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          cwd: WORKSPACE_ROOT,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+          error: err ? err.message : undefined,
+        });
+      }
+    );
+  });
+
+  // ---- LAN Network Info for Mobile QR Pairing ----
+  app.get('/api/network/info', (_req, res) => {
+    const nets = os.networkInterfaces();
+    const addresses: string[] = [];
+    for (const entries of Object.values(nets)) {
+      if (!entries) continue;
+      for (const info of entries) {
+        if (info.family === 'IPv4' && !info.internal && !info.address.startsWith('169.254.')) {
+          addresses.push(info.address);
+        }
+      }
+    }
+    res.json({
+      port: PORT,
+      addresses,
+      lanUrls: addresses.map((ip) => `http://${ip}:${PORT}`),
+      isElectron: process.env.OPENAGENT_ELECTRON === '1',
+    });
+  });
+
+  // ---- Safe In-App Browser Proxy (web preview fallback when Electron <webview> isn't available) ----
+  const isPrivateHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().trim();
+    if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1' || h.endsWith('.local')) return true;
+    const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!m) return false;
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    return false;
+  };
+
+  app.get('/api/browser/proxy', async (req, res) => {
+    const rawUrl = String(req.query.url || '').trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).send('Invalid URL');
+      return;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      res.status(400).send('Only http/https URLs are supported');
+      return;
+    }
+    if (isPrivateHost(parsed.hostname)) {
+      res.status(403).send('Private or local addresses are blocked in proxy mode.');
+      return;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+      const upstream = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        redirect: 'follow',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9,ar;q=0.8',
+        },
+      });
+      clearTimeout(timeout);
+
+      const contentType = upstream.headers.get('content-type') || 'text/html; charset=utf-8';
+      if (!contentType.toLowerCase().includes('text/html')) {
+        res.status(200).type('text/plain').send(`Loaded non-HTML resource (${contentType}). Use AI Reader or Electron desktop browser for full interactive playback.`);
+        return;
+      }
+
+      let html = await upstream.text();
+      const finalUrl = upstream.url || parsed.toString();
+      const safeBase = finalUrl.replace(/"/g, '&quot;');
+      const baseTag = `<base href="${safeBase}" target="_self" />`;
+      // Strip meta CSP / frame-busting & script tags for safe sandboxed rendering inside web preview
+      html = html
+        .replace(/<meta[^>]+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, '')
+        .replace(/<meta[^>]+http-equiv=["']X-Frame-Options["'][^>]*>/gi, '')
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+
+      if (/<head[^>]*>/i.test(html)) {
+        html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${baseTag}`);
+      } else {
+        html = `${baseTag}\n${html}`;
+      }
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(html);
+    } catch (err) {
+      res
+        .status(502)
+        .type('text/plain')
+        .send(`Could not load ${parsed.hostname}: ${err instanceof Error ? err.message : 'Request failed'}`);
     }
   });
 

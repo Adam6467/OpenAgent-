@@ -120,8 +120,21 @@ export function GoogleWorkspacePanel() {
       const res = await signInWithGoogleWorkspace();
       setUser(res.user);
       setToken(res.accessToken);
-    } catch {
-      setAuthNotice('Sign-in was cancelled or blocked. Please allow pop-ups and try again.');
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      const msg = err instanceof Error ? err.message : '';
+      const origin = window.location.origin;
+      if (code === 'auth/unauthorized-domain' || /invalid_request|redirect_uri_mismatch/i.test(msg)) {
+        setAuthNotice(
+          `Google rejected sign-in from "${origin}" (${code || 'invalid_request'}). Open this app from the authorized web URL, or add "${window.location.hostname}" to Firebase Auth → Settings → Authorized domains.`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthNotice('Pop-up was blocked. Allow pop-ups for this site and try again.');
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthNotice('Sign-in window was closed before finishing.');
+      } else {
+        setAuthNotice(msg ? `Google sign-in error: ${msg}` : 'Sign-in failed. Please try again.');
+      }
     } finally {
       setIsSigningIn(false);
     }

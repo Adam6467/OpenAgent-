@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   MessageSquare,
+  Code2,
   Globe,
   Plug,
   Mail,
@@ -52,6 +53,7 @@ import { SettingsPanel } from './components/SettingsPanel';
 import { MobileRemoteView } from './components/MobileRemoteView';
 import { CyperIntroOverlay } from './components/CyperIntroOverlay';
 import { TerminalPanel } from './components/TerminalPanel';
+import { IdeWorkbench } from './components/IdeWorkbench';
 
 const STORAGE_KEY = 'openagent-workspace-v1';
 const BRIDGE_URL = 'http://127.0.0.1:4747';
@@ -81,7 +83,20 @@ function loadState(): Partial<PersistedState> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return {};
-    return JSON.parse(raw) as Partial<PersistedState>;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    return {
+      ...parsed,
+      messages: Array.isArray(parsed.messages) ? parsed.messages.filter((m: unknown) => m && typeof m === 'object' && 'id' in m && 'role' in m) : undefined,
+      mediaProject:
+        parsed.mediaProject && typeof parsed.mediaProject === 'object' && Array.isArray(parsed.mediaProject.clips)
+          ? parsed.mediaProject
+          : undefined,
+      permissions:
+        parsed.permissions && typeof parsed.permissions === 'object'
+          ? { ...DEFAULT_PERMISSIONS, ...parsed.permissions }
+          : undefined,
+    } as Partial<PersistedState>;
   } catch {
     return {};
   }
@@ -124,7 +139,7 @@ export default function App() {
   const [cursorSpeed, setCursorSpeed] = useState<'slow' | 'normal' | 'fast'>(saved.cursorSpeed ?? 'normal');
   const [vibeMode, setVibeMode] = useState<boolean>(saved.vibeMode ?? false);
   const [permissions, setPermissions] = useState<PermissionState>(saved.permissions ?? DEFAULT_PERMISSIONS);
-  const [showPermissions, setShowPermissions] = useState<boolean>(!initialPair && !saved.permissionsAccepted);
+  const [showPermissions, setShowPermissions] = useState<boolean>(false);
 
   const [view, setView] = useState<ViewId>('chat');
   const [messages, setMessages] = useState<ChatMessage[]>(saved.messages ?? []);
@@ -605,9 +620,17 @@ export default function App() {
 
   const navItems: Array<{ id: ViewId; label: string; icon: typeof MessageSquare }> = [
     { id: 'chat', label: 'Agent', icon: MessageSquare },
+    { id: 'ide', label: 'IDE', icon: Code2 },
     { id: 'browser', label: 'Browser', icon: Globe },
     { id: 'skills', label: 'Skills', icon: Plug },
     { id: 'google', label: 'Google', icon: Mail },
+  ];
+
+  const mobileNavItems: Array<{ id: ViewId; label: string; icon: typeof MessageSquare }> = [
+    { id: 'chat', label: 'Agent', icon: MessageSquare },
+    { id: 'ide', label: 'IDE', icon: Code2 },
+    { id: 'browser', label: 'Browser', icon: Globe },
+    { id: 'skills', label: 'Skills', icon: Plug },
     { id: 'bridge', label: 'QR', icon: QrCode },
   ];
 
@@ -679,6 +702,16 @@ export default function App() {
             onRunOsAction={handleRunOsAction}
             onRunAllOsActions={handleRunAllOsActions}
             micAllowed={permissions.microphone}
+          />
+        )}
+        {view === 'ide' && (
+          <IdeWorkbench
+            provider={provider}
+            model={model}
+            thinkingLevel={thinkingLevel}
+            bridgeConnected={bridgeConnected}
+            onExecuteBridgeAction={executeBridgeAction}
+            onNavigate={setView}
           />
         )}
         {view === 'hack' && (
@@ -790,7 +823,7 @@ export default function App() {
 
       {/* Mobile bottom bar */}
       <nav className="md:hidden h-14 shrink-0 border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 grid grid-cols-5">
-        {navItems.map((item) => {
+        {mobileNavItems.map((item) => {
           const Icon = item.icon;
           const active = view === item.id;
           return (

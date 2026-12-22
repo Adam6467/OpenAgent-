@@ -92,10 +92,15 @@ async function startInProcessServer(port) {
     throw new Error(`Missing built frontend: ${path.join(distDir, 'index.html')}`);
   }
 
+  const defaultWorkspace = path.join(app.getPath('documents'), 'OpenAgent-Workspace');
+  fs.mkdirSync(defaultWorkspace, { recursive: true });
+
   process.env.NODE_ENV = 'production';
-  process.env.HOST = '127.0.0.1';
+  process.env.HOST = '0.0.0.0';
   process.env.PORT = String(port);
   process.env.STATIC_DIR = distDir;
+  process.env.OPENAGENT_ELECTRON = '1';
+  process.env.OPENAGENT_WORKSPACE = defaultWorkspace;
   if (envFile) {
     process.env.DOTENV_CONFIG_PATH = envFile;
   }
@@ -124,6 +129,8 @@ async function createWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
+      webviewTag: true,
+      preload: path.join(__dirname, 'preload.cjs'),
     },
   });
 
@@ -136,6 +143,25 @@ async function createWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+    const isAuthPopup =
+      /^https:\/\/(accounts\.google\.com|[^/]+\.firebaseapp\.com|[^/]+\.web\.app|oauth2\.googleapis\.com)/i.test(
+        targetUrl
+      );
+    if (isAuthPopup) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 680,
+          autoHideMenuBar: true,
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+          },
+        },
+      };
+    }
     if (/^https?:\/\//i.test(targetUrl)) {
       shell.openExternal(targetUrl);
     }

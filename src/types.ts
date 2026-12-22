@@ -3,7 +3,7 @@ export type ThemeMode = 'light' | 'dark';
 export type FontId = 'outfit' | 'inter' | 'space' | 'cairo' | 'mono' | 'serif';
 export type WallpaperDim = 'soft' | 'medium' | 'strong';
 export type WallpaperId = 'solid' | 'doodle' | 'grid' | 'topo' | 'waves' | 'emerald' | 'sand' | 'cyper';
-export type ViewId = 'chat' | 'browser' | 'skills' | 'google' | 'media' | 'bridge' | 'hack' | 'terminal' | 'settings';
+export type ViewId = 'chat' | 'ide' | 'browser' | 'skills' | 'google' | 'media' | 'bridge' | 'hack' | 'terminal' | 'settings';
 export type ProviderId =
   | 'gemini'
   | 'nvidia'

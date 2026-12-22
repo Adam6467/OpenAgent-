@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Smartphone,
@@ -62,8 +62,26 @@ export function BridgeConsole({
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [launchFeedback, setLaunchFeedback] = useState('');
+  const [lanUrls, setLanUrls] = useState<string[]>([]);
+  const [selectedBaseUrl, setSelectedBaseUrl] = useState<string>('');
 
-  const pairUrl = pairCode ? `${window.location.origin}/?pair=${pairCode}` : window.location.origin;
+  const isLocalOrigin = /^(https?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(window.location.origin);
+
+  useEffect(() => {
+    fetch('/api/network/info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((info) => {
+        const list = Array.isArray(info?.lanUrls) ? (info.lanUrls as string[]) : [];
+        setLanUrls(list);
+        if (isLocalOrigin && list.length > 0) {
+          setSelectedBaseUrl(list[0]);
+        }
+      })
+      .catch(() => undefined);
+  }, [isLocalOrigin]);
+
+  const effectiveBase = (selectedBaseUrl || window.location.origin).replace(/\/+$/, '');
+  const pairUrl = pairCode ? `${effectiveBase}/?pair=${pairCode}` : effectiveBase;
 
   const handlePointer = (clientX: number, clientY: number) => {
     const rect = padRef.current?.getBoundingClientRect();
@@ -142,8 +160,28 @@ export function BridgeConsole({
                   Scan QR to control from your phone
                 </h2>
                 <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed max-w-xl">
-                  Scan with your phone camera to open the live remote trackpad, voice/text command bar, and real app launcher right inside your mobile browser.
+                  Scan with your phone camera to open the smooth trackpad, PC keyboard sender, voice/AI command bar, and quick app launcher.
+                  {isLocalOrigin && lanUrls.length > 0 && ' Make sure your phone is on the same Wi-Fi network.'}
                 </p>
+                {lanUrls.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 pt-1">
+                    <span className="text-[11px] font-mono text-neutral-500 break-all">{pairUrl}</span>
+                    {lanUrls.length > 1 && (
+                      <select
+                        value={selectedBaseUrl || window.location.origin}
+                        onChange={(e) => setSelectedBaseUrl(e.target.value)}
+                        className="h-7 rounded-md border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-2 text-[11px] font-mono"
+                        aria-label="Choose network address"
+                      >
+                        {lanUrls.map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-center md:justify-start gap-2">

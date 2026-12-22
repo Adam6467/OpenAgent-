@@ -95,6 +95,14 @@ export function TerminalPanel({
   const [videoError, setVideoError] = useState('');
   const [videoResult, setVideoResult] = useState<GeneratedVideo | null>(null);
   const [saveFeedback, setSaveFeedback] = useState('');
+  const [localBackendAvailable, setLocalBackendAvailable] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/workspace/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s) => setLocalBackendAvailable(Boolean(s?.available)))
+      .catch(() => setLocalBackendAvailable(false));
+  }, []);
 
   useEffect(() => {
     logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -115,6 +123,44 @@ export function TerminalPanel({
     setRunning(true);
 
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (localBackendAvailable) {
+      try {
+        const res = await fetch('/api/workspace/terminal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: clean }),
+        });
+        const data = await res.json();
+        const output = [data.stdout, data.stderr, !data.stdout && !data.stderr && data.error ? data.error : '']
+          .filter(Boolean)
+          .join('\n')
+          .trim();
+        setLogs((prev) => [
+          ...prev,
+          {
+            id: `l-${Date.now()}`,
+            cmd: clean,
+            ok: Boolean(data.ok),
+            time,
+            output: output || (data.ok ? '(completed with no output)' : 'Command failed'),
+          },
+        ]);
+      } catch (err) {
+        setLogs((prev) => [
+          ...prev,
+          {
+            id: `l-${Date.now()}`,
+            cmd: clean,
+            ok: false,
+            time,
+            output: err instanceof Error ? err.message : 'Command failed',
+          },
+        ]);
+      }
+      setRunning(false);
+      return;
+    }
+
     if (!bridgeConnected) {
       setLogs((prev) => [
         ...prev,
@@ -214,6 +260,21 @@ export function TerminalPanel({
   const saveVideoToPc = async () => {
     if (!videoResult) return;
     setSaveFeedback('Saving...');
+    if (localBackendAvailable) {
+      try {
+        const res = await fetch('/api/workspace/file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: videoResult.filename, content: videoResult.code }),
+        });
+        const data = await res.json();
+        setSaveFeedback(res.ok ? `Saved to workspace: ${data.path || videoResult.filename}` : data?.error || 'Save failed');
+        return;
+      } catch (err) {
+        setSaveFeedback(err instanceof Error ? err.message : 'Save failed');
+        return;
+      }
+    }
     const res = await onExecuteBridgeAction('write_file', videoResult.filename, videoResult.code);
     setSaveFeedback(res.msg);
   };
@@ -284,7 +345,13 @@ export function TerminalPanel({
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="inline-flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
                 <Languages className="h-3.5 w-3.5" />
-                <span>{bridgeConnected ? 'Connected to local PC (UTF-8 / chcp 65001)' : 'PC bridge offline — open QR tab to connect'}</span>
+                <span>
+                  {localBackendAvailable
+                    ? 'Connected directly to desktop PC (UTF-8 / chcp 65001)'
+                    : bridgeConnected
+                      ? 'Connected to local PC bridge (UTF-8 / chcp 65001)'
+                      : 'PC bridge offline — open QR tab to connect or use OpenAgent.exe'}
+                </span>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -367,8 +434,8 @@ export function TerminalPanel({
                       </div>
                       <pre
                         dir="auto"
-                        className={`whitespace-pre-wrap break-words pl-2 border-l-2 ${
-                          entry.ok ? 'border-neutral-800 text-neutral-200' : 'border-red-700 text-red-300'
+                        className={`whitespace-pre-wrap break-words pl-1 ${
+                          entry.ok ? 'text-neutral-200' : 'text-red-300'
                         }`}
                       >
                         {entry.output}
