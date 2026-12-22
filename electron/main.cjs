@@ -1,16 +1,35 @@
-const { app, BrowserWindow, shell } = require('electron');
-const { spawn } = require('node:child_process');
+const { app, BrowserWindow, shell, dialog } = require('electron');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
 const fs = require('node:fs');
+const { pathToFileURL } = require('node:url');
 
 let mainWindow = null;
-let serverProcess = null;
+let startupErrorShown = false;
+
+function writeStartupLog(message) {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'openagent-startup.log');
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${message}\n`, 'utf8');
+  } catch {
+    // Ignore log write failures
+  }
+}
+
+function showFatalError(title, err) {
+  const text = err instanceof Error ? err.stack || err.message : String(err);
+  writeStartupLog(`${title}: ${text}`);
+  if (!startupErrorShown && app.isReady()) {
+    startupErrorShown = true;
+    dialog.showErrorBox(title, `${text}\n\nLog saved in:\n${path.join(app.getPath('userData'), 'openagent-startup.log')}`);
+  }
+}
 
 function getFreePort(preferred = 3000) {
-  return new Promise((resolve) => {
-    const tryPort = (port) => {
+  const tryPort = (port) =>
+    new Promise((resolve) => {
       const tester = net
         .createServer()
         .once('error', () => resolve(0))
@@ -20,21 +39,11 @@ function getFreePort(preferred = 3000) {
           tester.close(() => resolve(chosen));
         })
         .listen(port, '127.0.0.1');
-    };
-    tryPort(preferred);
-  }).then((p) => {
-    if (p !== 0) return p;
-    return new Promise((resolve, reject) => {
-      const tester = net
-        .createServer()
-        .once('error', reject)
-        .once('listening', () => {
-          const addr = tester.address();
-          const chosen = typeof addr === 'object' && addr ? addr.port : 3000;
-          tester.close(() => resolve(chosen));
-        })
-        .listen(0, '127.0.0.1');
     });
+
+  return tryPort(preferred).then((p) => {
+    if (p !== 0) return p;
+    return tryPort(0).then((fallback) => fallback || 3000);
   });
 }
 
@@ -57,10 +66,10 @@ function waitForServer(url, timeoutMs = 20000) {
       });
       req.on('error', () => {
         if (Date.now() - started > timeoutMs) {
-          reject(new Error('OpenAgent local server did not start in time.'));
+          reject(new Error(`OpenAgent local server did not respond at ${url}`));
           return;
         }
-        setTimeout(ping, 200);
+        setTimeout(ping, 150);
       });
       req.setTimeout(1000, () => {
         req.destroy();
@@ -70,50 +79,36 @@ function waitForServer(url, timeoutMs = 20000) {
   });
 }
 
-function startLocalServer(port) {
+async function startInProcessServer(port) {
   const appRoot = app.getAppPath();
   const serverEntry = path.join(appRoot, 'dist-server', 'server.mjs');
   const distDir = path.join(appRoot, 'dist');
   const envFile = resolveEnvFile();
 
-  const env = {
-    ...process.env,
-    ELECTRON_RUN_AS_NODE: '1',
-    NODE_ENV: 'production',
-    HOST: '127.0.0.1',
-    PORT: String(port),
-    STATIC_DIR: distDir,
-  };
+  if (!fs.existsSync(serverEntry)) {
+    throw new Error(`Missing bundled server file: ${serverEntry}`);
+  }
+  if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+    throw new Error(`Missing built frontend: ${path.join(distDir, 'index.html')}`);
+  }
+
+  process.env.NODE_ENV = 'production';
+  process.env.HOST = '127.0.0.1';
+  process.env.PORT = String(port);
+  process.env.STATIC_DIR = distDir;
   if (envFile) {
-    env.DOTENV_CONFIG_PATH = envFile;
+    process.env.DOTENV_CONFIG_PATH = envFile;
   }
 
-  serverProcess = spawn(process.execPath, [serverEntry], {
-    cwd: appRoot,
-    env,
-    stdio: 'pipe',
-  });
-
-  serverProcess.stdout?.on('data', (chunk) => {
-    console.log(`[server] ${String(chunk).trim()}`);
-  });
-  serverProcess.stderr?.on('data', (chunk) => {
-    console.error(`[server] ${String(chunk).trim()}`);
-  });
-}
-
-function stopLocalServer() {
-  if (serverProcess && !serverProcess.killed) {
-    serverProcess.kill();
-    serverProcess = null;
-  }
+  writeStartupLog(`Starting in-process server on http://127.0.0.1:${port} (root: ${appRoot})`);
+  await import(pathToFileURL(serverEntry).href);
 }
 
 async function createWindow() {
   const port = await getFreePort(3000);
   const url = `http://127.0.0.1:${port}`;
 
-  startLocalServer(port);
+  await startInProcessServer(port);
   await waitForServer(url);
 
   mainWindow = new BrowserWindow({
@@ -121,6 +116,7 @@ async function createWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 640,
+    show: false,
     title: 'OpenAgent',
     autoHideMenuBar: true,
     backgroundColor: '#0b0b0c',
@@ -129,6 +125,14 @@ async function createWindow() {
       contextIsolation: true,
       sandbox: true,
     },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, code, desc) => {
+    showFatalError('OpenAgent failed to load UI', `Error ${code}: ${desc}`);
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
@@ -145,26 +149,28 @@ async function createWindow() {
   await mainWindow.loadURL(url);
 }
 
+process.on('uncaughtException', (err) => {
+  showFatalError('OpenAgent unexpected error', err);
+});
+
+process.on('unhandledRejection', (err) => {
+  showFatalError('OpenAgent startup error', err);
+});
+
 app.whenReady().then(() => {
   createWindow().catch((err) => {
-    console.error('Failed to launch OpenAgent:', err);
-    stopLocalServer();
+    showFatalError('OpenAgent failed to start', err);
     app.quit();
   });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow().catch((err) => console.error(err));
+      createWindow().catch((err) => showFatalError('OpenAgent failed to reopen', err));
     }
   });
 });
 
-app.on('before-quit', () => {
-  stopLocalServer();
-});
-
 app.on('window-all-closed', () => {
-  stopLocalServer();
   if (process.platform !== 'darwin') {
     app.quit();
   }
